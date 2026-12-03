@@ -2,13 +2,14 @@
 # Test: cqe/host-probe.cqe.sh — GIIP #6233 자유 질의 프로브 (오프라인, 네트워크 없음)
 # 목적:
 #   (1) 인자 누락 → usage 오류(exit 1), SK 없으면 config 오류(exit 2)
-#   (2) gair 함수 키 미설정 → 조사를 건너뛰고 facts + status(failed) 만 저장 (exit 3)
+#   (2) gair 인증은 SK 단독 — 토큰(SK)·x-giip-project·anthropic-version 헤더가 실리고,
+#       함수 키(x-functions-key)는 어디에도 실리지 않는다
 #   (3) claude CLI 있음 → gair env(ANTHROPIC_BASE_URL/AUTH_TOKEN/CUSTOM_HEADERS/CLAUDE_CONFIG_DIR)를
 #       정확히 심고 호출하며, 답변이 answer 행에 저장된다 (exit 0)
 #   (4) claude CLI 없음 → gair Messages API 직접 호출(curl)로 fallback 하고 답변을 저장한다 (exit 0)
 #   (5) 저장 요청이 giipApiSk4 KVSPut(text=KVSPut kType kKey kFactor kValue) 형태이고
 #       kType="<hostname>.probe" / kKey=ProbeId / kFactor=answer|status 를 담는지 검증
-#   (6) stdout 은 ASCII 요약만, 비밀값(SK/AK/함수 키)은 stdout·stderr 에 새지 않는다
+#   (6) stdout 은 ASCII 요약만, 비밀값(SK)은 stdout·stderr 에 새지 않는다
 #   (7) facts 가 유효한 JSON 이고 필수 항목을 담는지 검증
 #
 # Usage: bash tests/test-host-probe.sh
@@ -94,9 +95,6 @@ cat > "$CNF_DIR/giipAgent.cnf" <<'EOF'
 sk="TEST-SK-VALUE-0001"
 lssn="71174"
 apiaddrv2="https://example.invalid/api/giipApiSk2"
-apiaddrcode="TEST-FUNCKEY-VALUE"
-gairfunctionkey="TEST-FUNCKEY-VALUE"
-uloginid="probe@example.invalid"
 EOF
 
 run_probe() { # $1=extra PATH dir(빈 문자열이면 기본) 나머지=인자
@@ -122,15 +120,19 @@ printf 'lssn="71174"\napiaddrv2="https://example.invalid/api/giipApiSk2"\n' > "$
 PATH="$WORK/bin:/usr/bin:/bin" HOST_PROBE_CNF="$CNF_NOSK/giipAgent.cnf" bash "$PROBE" "p" "q" >"$WORK/out.txt" 2>"$WORK/err.txt"
 check "SK 없으면 exit 2" "$?" "2"
 
-echo "=== (2) gair 함수 키 미설정 → facts 만 저장하고 status=failed ==="
-CNF_NOKEY="$WORK/nokey"; mkdir -p "$CNF_NOKEY"
-grep -v '^gairfunctionkey' "$CNF_DIR/giipAgent.cnf" > "$CNF_NOKEY/giipAgent.cnf"
+echo "=== (2) gair 인증은 SK 단독 — 함수 키는 어디에도 실리지 않는다 ==="
 : > "$CURL_CALL_LOG"
-rc="$(PATH="$WORK/bin:/usr/bin:/bin" HOST_PROBE_CNF="$CNF_NOKEY/giipAgent.cnf" bash "$PROBE" "probe-nokey" "디스크는?" >"$WORK/out.txt" 2>"$WORK/err.txt"; echo $?)"
-check "함수 키 없으면 exit 3" "$rc" "3"
-grep -q "state=failed" "$WORK/out.txt" && ok "stdout summary state=failed" || ng "state=failed 없음: $(cat "$WORK/out.txt")"
-grep -q "gairfunctionkey" "$WORK/err.txt" && ok "사유에 함수 키 언급" || ng "사유 메시지 없음"
-# 함수 키가 없어도 KVSPut 은 두 건(answer/status) 나간다
+# claude CLI 없이 gair Messages API 직접 호출 경로로 검증한다(헤더를 curl 호출 로그에서 본다).
+rc="$(PATH="$WORK/bin_noclaude:/usr/bin:/bin" HOST_PROBE_CNF="$CNF_DIR/giipAgent.cnf" bash "$PROBE" "probe-skonly" "디스크는?" >"$WORK/out.txt" 2>"$WORK/err.txt"; echo $?)"
+check "SK 단독 인증으로 exit 0" "$rc" "0"
+# 설정 파일에 함수 키 항목이 없는데도 조사가 수행된다(함수 키 미설정으로 막히지 않는다)
+grep -q "gairfunctionkey" "$WORK/err.txt" && ng "함수 키 조회 흔적 있음" || ok "함수 키 조회 흔적 없음"
+grep -q "x-functions-key" "$CURL_CALL_LOG" && ng "함수 키 헤더 전송됨" || ok "함수 키 헤더 미전송"
+# gair 호출은 SK 를 Bearer 토큰으로 싣는다
+grep -q "Authorization: Bearer TEST-SK-VALUE-0001" "$CURL_CALL_LOG" && ok "Authorization: Bearer <SK>" || ng "Bearer SK 없음"
+grep -q "x-giip-project: host-probe" "$CURL_CALL_LOG" && ok "x-giip-project 헤더" || ng "x-giip-project 헤더 없음"
+grep -q "anthropic-version: 2023-06-01" "$CURL_CALL_LOG" && ok "anthropic-version 헤더" || ng "anthropic-version 헤더 없음"
+# 저장 요청은 두 건(answer/status) 나간다
 n_kv=$(grep -c "KVSPut" "$CURL_CALL_LOG")
 check "KVSPut 2건(answer+status)" "$n_kv" "2"
 
@@ -141,8 +143,10 @@ check "claude 경로 exit 0" "$rc" "0"
 grep -q "state=done" "$WORK/out.txt" && ok "stdout summary state=done" || ng "state=done 없음: $(cat "$WORK/out.txt")"
 grep -q "engine=gair/claude-cli" "$WORK/out.txt" && ok "engine 표시" || ng "engine 표시 없음"
 grep -q "BASE_URL=https://giipfaw.azurewebsites.net/api/gair" "$CLAUDE_CALL_LOG" && ok "ANTHROPIC_BASE_URL=gair" || ng "ANTHROPIC_BASE_URL 잘못됨"
-grep -q "AUTH_TOKEN=TESTAK-VALUE-0001" "$CLAUDE_CALL_LOG" && ok "ANTHROPIC_AUTH_TOKEN=파생 AK" || ng "AK 전달 안 됨: $(cat "$CLAUDE_CALL_LOG")"
-grep -q "CUSTOM_HEADERS=x-functions-key: TEST-FUNCKEY-VALUE" "$CLAUDE_CALL_LOG" && ok "ANTHROPIC_CUSTOM_HEADERS=x-functions-key" || ng "함수키 헤더 없음"
+grep -q "AUTH_TOKEN=TEST-SK-VALUE-0001" "$CLAUDE_CALL_LOG" && ok "ANTHROPIC_AUTH_TOKEN=SK" || ng "SK 전달 안 됨: $(cat "$CLAUDE_CALL_LOG")"
+grep -q "CUSTOM_HEADERS=x-giip-project: host-probe" "$CLAUDE_CALL_LOG" && ok "ANTHROPIC_CUSTOM_HEADERS=x-giip-project" || ng "프로젝트 식별 헤더 없음: $(cat "$CLAUDE_CALL_LOG")"
+grep -q "anthropic-version: 2023-06-01" "$CLAUDE_CALL_LOG" && ok "anthropic-version 헤더" || ng "anthropic-version 헤더 없음"
+grep -q "x-functions-key" "$CLAUDE_CALL_LOG" && ng "함수키 헤더 실림" || ok "함수키 헤더 없음"
 grep -q "CONFIG_DIR=$WORK/claude_cfg" "$CLAUDE_CALL_LOG" && ok "CLAUDE_CONFIG_DIR 전용 디렉터리" || ng "CONFIG_DIR 없음"
 [ -d "$WORK/claude_cfg" ] && ok "전용 설정 디렉터리 생성됨" || ng "전용 설정 디렉터리 없음"
 grep -q "read-only\|읽기 전용" "$CLAUDE_CALL_LOG" && ok "프롬프트에 읽기 전용 지시 포함" || ng "읽기 전용 지시 없음"
@@ -153,7 +157,10 @@ rc="$(PATH="$WORK/bin_noclaude:/usr/bin:/bin" HOST_PROBE_CNF="$CNF_DIR/giipAgent
 check "gair api 경로 exit 0" "$rc" "0"
 grep -q "engine=gair/api" "$WORK/out.txt" && ok "engine=gair/api 표시" || ng "engine 표시 없음: $(cat "$WORK/out.txt")"
 grep -q "v1/messages" "$CURL_CALL_LOG" && ok "gair Messages API 호출" || ng "gair API 호출 없음"
-grep -q "x-functions-key: TEST-FUNCKEY-VALUE\|x-functions-key:TEST-FUNCKEY-VALUE" "$CURL_CALL_LOG" && ok "함수키 헤더 전송" || ng "함수키 헤더 없음"
+grep -q "Authorization: Bearer TEST-SK-VALUE-0001" "$CURL_CALL_LOG" && ok "Bearer SK 전송" || ng "Bearer SK 없음"
+grep -q "x-giip-project: host-probe" "$CURL_CALL_LOG" && ok "x-giip-project 헤더 전송" || ng "x-giip-project 헤더 없음"
+grep -q "anthropic-version: 2023-06-01" "$CURL_CALL_LOG" && ok "anthropic-version 헤더 전송" || ng "anthropic-version 헤더 없음"
+grep -q "x-functions-key" "$CURL_CALL_LOG" && ng "함수키 헤더 전송됨" || ok "함수키 헤더 없음"
 
 echo "=== (5) 저장 요청 형식 ==="
 : > "$CURL_CALL_LOG"
@@ -173,7 +180,7 @@ if LC_ALL=C grep -q '[^ -~]' "$WORK/out.txt"; then
 else
 	ok "stdout ASCII only"
 fi
-for secret in "TEST-SK-VALUE-0001" "TESTAK-VALUE-0001" "TEST-FUNCKEY-VALUE"; do
+for secret in "TEST-SK-VALUE-0001"; do
 	if grep -q "$secret" "$WORK/out.txt" "$WORK/err.txt"; then
 		ng "비밀값 노출: $secret"
 	else
