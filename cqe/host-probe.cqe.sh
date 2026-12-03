@@ -22,8 +22,15 @@
 # ⚠️ CSN 무관 스크립트다 (giipAgentLinux 규칙):
 #    특정 CSN · lssn · 호스트명을 코드에 박지 않는다. kType 은 실행 시 hostname 으로 만든다.
 #
+# 인증 (giip #6233 — Lowy님 결정 2026-11-24):
+#    gair 호출은 **SK 단독**으로 인증한다. 함수 키(x-functions-key)를 어디에서도 찾지 않는다.
+#    토큰은 호스트 에이전트 설정(giipAgent.cnf / CQE 주입 env)의 SK 이고, CSN 은 서버가 SK 에서
+#    정한다(호스트는 CSN 을 주장하지 않는다).
+#    엔드포인트: POST <gair base>/v1/messages
+#      Authorization: Bearer <SK> / x-giip-project: <프로젝트 식별자> / anthropic-version: 2023-06-01
+#
 # 보안:
-#    SK / AK / gair 함수 키 값은 stdout·stderr·로그·KVS 본문 어디에도 남기지 않는다.
+#    SK 값은 stdout·stderr·로그·KVS 본문 어디에도 남기지 않는다.
 #    (KVS 에는 질문·답변·사실만 저장한다.)
 #
 # 등록: giipdb/mgmt/register-*.ps1 로 tMgmtScript(script_type='sh') 에 등록 후 CQE 로 호출.
@@ -45,10 +52,21 @@ PROBE_TIMEOUT_SEC="${PROBE_TIMEOUT_SEC:-600}"
 GAIR_BASE_URL="${GAIR_BASE_URL:-https://giipfaw.azurewebsites.net/api/gair}"
 GAIR_MESSAGES_URL="${GAIR_MESSAGES_URL:-${GAIR_BASE_URL%/}/v1/messages}"
 # gair 는 모델을 고정하지 않고 JEV 판정 → 프로파일 → 모델로 라우팅한다(shadow_mode 가 off 인 CSN).
-# 직접 호출(curl) 경로는 요청 model 필드가 필요하다. MiniMax-M3 은 CSN 47 의 deep 프로파일 기본값이며
-# prefix 규칙(minimax→MiniMax)으로 minimax 엔진이 잡힌다. env GAIR_MODEL 로 덮어쓸 수 있다.
+# 직접 호출(curl) 경로는 요청 model 필드가 필요하다. MiniMax-M3 을 기본값으로 두면 prefix 규칙
+# (minimax→MiniMax)으로 minimax 엔진이 잡힌다. 프로파일→모델 매핑은 CSN 별로 서버(gair) 설정에 있다.
+# env GAIR_MODEL 로 덮어쓸 수 있다.
 GAIR_MODEL="${GAIR_MODEL:-MiniMax-M3}"
 GAIR_MAX_TOKENS="${GAIR_MAX_TOKENS:-2048}"
+# Anthropic Messages 규격 헤더. gair 라우터는 이 값을 클라이언트에서 읽지 않고(업스트림 호출용 값은
+# 라우터가 own 설정에서 정한다) 인증 관문으로 보지도 않는다. 그래도 Anthropic 규격에 맞춰 보낸다.
+GAIR_ANTHROPIC_VERSION="2023-06-01"
+# 사용량 로그(tAiGatewayUsage.aguProject)의 프로젝트 식별자. 1순위 헤더가 x-giip-project 다.
+# CSN 은 서버가 SK 에서 정하므로 이 값에 CSN 을 넣지 않는다 — 스크립트는 CSN 무관해야 한다.
+GAIR_PROJECT_ID="${GAIR_PROJECT_ID:-host-probe}"
+# claude CLI 경로의 커스텀 헤더(개행 구분). 인증은 ANTHROPIC_AUTH_TOKEN(SK) 이 담당한다.
+# 여기에는 프로젝트 식별 헤더와 Anthropic 규격 헤더만 싣는다 — 함수 키는 싣지 않는다.
+GAIR_CUSTOM_HEADERS="x-giip-project: ${GAIR_PROJECT_ID}
+anthropic-version: ${GAIR_ANTHROPIC_VERSION}"
 
 # --- 저장 크기 상한 --------------------------------------------------------
 FACTS_MAX_CHARS=12000
@@ -60,11 +78,7 @@ PROBE_ID=""
 QUESTION=""
 SK=""
 API_URL=""
-API_CODE=""
-ULOGINID=""
-GAIR_FUNCTION_KEY=""
 GAIR_TOKEN=""
-GAIR_TOKEN_KIND=""
 HOST_NAME="$(hostname 2>/dev/null)"
 FACTS_JSON="{}"
 ANSWER_TEXT=""
@@ -129,7 +143,6 @@ derive_api_url() {
 		*giipApiSk4*) printf '%s' "${1/giipApiSk4/$2}" ;;
 		*giipApiSk3*) printf '%s' "${1/giipApiSk3/$2}" ;;
 		*giipApiSk2*) printf '%s' "${1/giipApiSk2/$2}" ;;
-		*giipApiSk)   printf '%s' "${1/giipApiSk/$2}" ;;
 		*)            printf '' ;;
 	esac
 }
@@ -188,19 +201,9 @@ resolve_config() {
 		return 1
 	fi
 
-	# --- AdminGetAK 용 함수 코드(giipApi?code=) ---
-	API_CODE="${GIIP_AZURE_CODE:-}"
-	[ -z "$API_CODE" ] && [ -n "$CNF_FILE" ] && API_CODE="$(read_cnf_value apiaddrcode)"
-
-	# --- AdminGetAK 용 로그인 ID (SK + uloginid 2요소 인증) ---
-	ULOGINID="${GIIP_ULOGINID:-}"
-	[ -z "$ULOGINID" ] && [ -n "$CNF_FILE" ] && ULOGINID="$(read_cnf_value uloginid)"
-
-	# --- gair 함수 키 (authLevel=function → x-functions-key) ---
-	GAIR_FUNCTION_KEY="${GAIR_FUNCTION_KEY:-}"
-	[ -z "$GAIR_FUNCTION_KEY" ] && [ -n "$CNF_FILE" ] && GAIR_FUNCTION_KEY="$(read_cnf_value gairfunctionkey)"
-	[ -z "$GAIR_FUNCTION_KEY" ] && [ -n "$CNF_FILE" ] && GAIR_FUNCTION_KEY="$(read_cnf_value agentfunctionkey)"
-
+	# --- gair 토큰 ---
+	# gair 는 SK 단독 인증이다(giip #6233 — Lowy님 결정 2026-11-24). 함수 키를 찾지 않는다.
+	# 토큰은 SK 그 자체이며, CSN 은 서버가 SK 에서 정한다. (토큰 확정은 4번 resolve_gair_token)
 	return 0
 }
 
@@ -337,54 +340,13 @@ $FACTS_JSON
 }
 
 # ============================================================================
-# 4. gair 인증 토큰 (AK 파생 → 안 되면 SK 직접 사용)
+# 4. gair 인증 토큰 (SK 단독)
 # ============================================================================
-# AdminGetAK: SK + uloginid 2요소 → 최신 AK (giipdb/SP/pApiAdminGetAKbyAK.sql).
-# gair 는 AK 또는 프로젝트 SK 를 토큰으로 받고 해석은 bySK 우선이다(giip #6224).
-#   → AK 파생이 안 되면 SK 를 그대로 토큰으로 써도 된다.
-derive_ak() {
-	AK=""
-	if [ -z "$ULOGINID" ] || [ -z "$API_CODE" ]; then
-		err "AdminGetAK skipped (uloginid or apiaddrcode missing) - SK used as gair token"
-		return 1
-	fi
-
-	_admin_url="$(derive_api_url "$API_URL" giipApi)"
-	[ -z "$_admin_url" ] && _admin_url="https://giipfaw.azurewebsites.net/api/giipApi"
-
-	_resp="$(curl -sS --max-time 30 -X POST "${_admin_url}?code=${API_CODE}" \
-		-H "Content-Type: application/x-www-form-urlencoded" \
-		--data-urlencode "text=AdminGetAK" \
-		--data-urlencode "token=${SK}" \
-		--data-urlencode "jsondata={\"uloginid\":\"${ULOGINID}\"}" 2>/dev/null)"
-
-	if [ -z "$_resp" ]; then
-		err "AdminGetAK empty response"
-		return 1
-	fi
-
-	AK="$(printf '%s' "$_resp" | jq -r '.data[0].ak // .ak // empty' 2>/dev/null)"
-	if [ -z "$AK" ]; then
-		AK="$(printf '%s' "$_resp" | grep -oE '"ak"[[:space:]]*:[[:space:]]*"[^"]+"' | head -1 | sed -e 's/.*"ak"[[:space:]]*:[[:space:]]*"//' -e 's/"$//')"
-	fi
-	if [ -z "$AK" ]; then
-		err "AdminGetAK did not return ak"
-		return 1
-	fi
-	return 0
-}
-
+# gair 라우터(giipAiRouter)는 authLevel=anonymous 이고 코드 안에서 SK 를 먼저 해석한다
+# (giip #6224 bySK 우선 → 실패하면 AK 폴백). SK 단독으로 충분하다.
+# 함수 키(x-functions-key) 관습은 폐기됐다(giip #6233 — Lowy님 결정 2026-11-24).
 resolve_gair_token() {
-	GAIR_TOKEN=""
-	GAIR_TOKEN_KIND=""
-	if derive_ak; then
-		GAIR_TOKEN="$AK"
-		GAIR_TOKEN_KIND="ak"
-		AK=""
-	else
-		GAIR_TOKEN="$SK"
-		GAIR_TOKEN_KIND="sk"
-	fi
+	GAIR_TOKEN="$SK"
 	[ -z "$GAIR_TOKEN" ] && return 1
 	return 0
 }
@@ -409,7 +371,7 @@ run_with_claude_cli() {
 		timeout "$PROBE_TIMEOUT_SEC" env -u ANTHROPIC_API_KEY -u ANTHROPIC_MODEL \
 			ANTHROPIC_BASE_URL="$GAIR_BASE_URL" \
 			ANTHROPIC_AUTH_TOKEN="$GAIR_TOKEN" \
-			ANTHROPIC_CUSTOM_HEADERS="x-functions-key: ${GAIR_FUNCTION_KEY}" \
+			ANTHROPIC_CUSTOM_HEADERS="$GAIR_CUSTOM_HEADERS" \
 			CLAUDE_CONFIG_DIR="$_claude_cfg" \
 			"$_claude_bin" -p "$_prompt" \
 				--dangerously-skip-permissions \
@@ -418,7 +380,7 @@ run_with_claude_cli() {
 		env -u ANTHROPIC_API_KEY -u ANTHROPIC_MODEL \
 			ANTHROPIC_BASE_URL="$GAIR_BASE_URL" \
 			ANTHROPIC_AUTH_TOKEN="$GAIR_TOKEN" \
-			ANTHROPIC_CUSTOM_HEADERS="x-functions-key: ${GAIR_FUNCTION_KEY}" \
+			ANTHROPIC_CUSTOM_HEADERS="$GAIR_CUSTOM_HEADERS" \
 			CLAUDE_CONFIG_DIR="$_claude_cfg" \
 			"$_claude_bin" -p "$_prompt" \
 				--dangerously-skip-permissions \
@@ -443,14 +405,16 @@ run_with_gair_api() {
 			-X POST "$GAIR_MESSAGES_URL" \
 			-H "Content-Type: application/json" \
 			-H "Authorization: Bearer ${GAIR_TOKEN}" \
-			-H "x-functions-key: ${GAIR_FUNCTION_KEY}" \
+			-H "x-giip-project: ${GAIR_PROJECT_ID}" \
+			-H "anthropic-version: ${GAIR_ANTHROPIC_VERSION}" \
 			-d "$_body" -o "$TMP_OUTPUT" 2>/dev/null
 	else
 		curl -sS --max-time "$PROBE_TIMEOUT_SEC" \
 			-X POST "$GAIR_MESSAGES_URL" \
 			-H "Content-Type: application/json" \
 			-H "Authorization: Bearer ${GAIR_TOKEN}" \
-			-H "x-functions-key: ${GAIR_FUNCTION_KEY}" \
+			-H "x-giip-project: ${GAIR_PROJECT_ID}" \
+			-H "anthropic-version: ${GAIR_ANTHROPIC_VERSION}" \
 			-d "$_body" -o "$TMP_OUTPUT" 2>/dev/null
 	fi
 	_rc=$?
@@ -561,15 +525,10 @@ main() {
 	KVS_TYPE="${_khost}.probe"
 
 	_prompt="$(build_prompt)"
-	if [ -z "$GAIR_FUNCTION_KEY" ]; then
-		# gair 는 authLevel=function 이라 함수 키가 없으면 무조건 401 이다.
-		# 애써 호출해서 401 본문을 "답변" 으로 저장하지 말고 사유를 남기고 끝낸다.
-		err "gair function key not configured (env GAIR_FUNCTION_KEY / giipAgent.cnf 'gairfunctionkey=')"
-		_answer=""
-		_rc=2
-		ANSWER_ENGINE="none"
-	elif ! resolve_gair_token; then
-		err "gair token unavailable (AK derive failed and no SK)"
+	if ! resolve_gair_token; then
+		# SK 가 없으면 gair 호출 자체가 불가능하다. 애써 호출해서 401 본문을 "답변" 으로
+		# 저장하지 말고 사유를 남기고 끝낸다.
+		err "gair token unavailable (SK not found in env sk / giipAgent.cnf 'sk=')"
 		_answer=""
 		_rc=2
 		ANSWER_ENGINE="none"
@@ -595,7 +554,7 @@ main() {
 	else
 		_state="failed"
 		case "$_rc" in
-			2)   _reason="gair function key or temp file unavailable" ;;
+			2)   _reason="gair token or temp file unavailable" ;;
 			124) _reason="gair investigation timed out after ${PROBE_TIMEOUT_SEC}s" ;;
 			*)   _reason="gair investigation failed (rc=${_rc})" ;;
 		esac
