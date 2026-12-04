@@ -97,8 +97,8 @@ KVSList kType=lssn kKey=<lssn> kFactor=cqe_exec_log          # 실행 이벤트 
 
 ### 상태 파일 (카운터)
 
-`pollSeq`·`noExecCount`·`idleSeq` 는 에이전트 로그 디렉터리(`LOG_DIR`, 없으면 `log/`,
-그것도 없으면 `/tmp`)에 `cqe_poll_heartbeat_<lssn>_<caller>.state` 로 둔다. 폴링 경로별로
+`pollSeq`·`noExecCount`·`idleSeq` 는 에이전트 로그 디렉터리(`LOG_DIR`, 없으면 `/tmp`)에
+`cqe_poll_heartbeat_<lssn>_<caller>.state` 로 둔다. 폴링 경로별로
 파일명을 나눈 이유는 — 진단 프로브가 원격 서버 lssn 을 함께 세면 안 되므로 —
 이다. 파일이 없거나 값이 깨져 있으면 카운터는 1 부터 다시 시작한다(재시작과 같은 의미).
 

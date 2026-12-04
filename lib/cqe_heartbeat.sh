@@ -60,11 +60,11 @@ cqe_hb_now_ms() {
 	fi
 }
 
-# 상태 파일을 둘 디렉터리. 에이전트 로그 디렉터리(LOG_DIR)를 우선 쓰고,
-# 없으면 스크립트 위치 옆 log/, 그것도 없으면 /tmp.
+# 상태 파일을 둘 디렉터리. 에이전트 로그 디렉터리(LOG_DIR)를 쓴다.
+# LOG_DIR 이 없는 환경(테스트 등)에는 /tmp 를 쓴다 — 저장소 안에 디렉터리를
+# 새로 만들지 않기 위해서다.
 cqe_heartbeat_state_dir() {
 	local d="${LOG_DIR:-}"
-	[ -z "$d" ] && d="${SCRIPT_DIR:+$SCRIPT_DIR/log}"
 	[ -z "$d" ] && d="/tmp"
 	mkdir -p "$d" 2>/dev/null || d="/tmp"
 	printf '%s' "$d"
