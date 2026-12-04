@@ -17,15 +17,15 @@ CQE (Queue & Event) 관련 스크립트 및 문서
 
 ### 라이브러리 (lib/)
 - `../lib/cqe.sh` - 큐 조회 래퍼(`queue_get`). 공개 진입점은 `queue_get` 이고, 실제 API 호출은 `_queue_get_impl` 이 담당한다. `queue_get` 는 폴링 결과 판정과 하트비트 기록까지 맡는다.
-- `../lib/cqe_heartbeat.sh` - CQE 폴링 하트비트 기록기 (giip 7235, 단위 2)
+- `../lib/cqe_heartbeat.sh` - CQE 폴링 하트비트 기록기 (giip 7235)
 
-## 📈 폴링 하트비트 (giip 7235, 단위 2)
+## 📈 폴링 하트비트
 
 ### 무엇을 위한 것인가
 
 큐를 폴링했는데 실행할 일이 없으면, DB 밖에서는 **"에이전트가 죽었다"와 "일 없음"을 구분할
-수단이 없었다.** 실행 행이 없으면 흔적이 남지 않기 때문이다(2026-12-04, giip 6836 원인 조사
-계기 — 실행 전 스냅샷을 정지로 오독한 사례).
+수단이 없었다.** 실행 행이 없으면 흔적이 남지 않기 때문이다(giip 6836 원인 조사 계기 —
+실행 전 스냅샷을 정지로 오독한 사례).
 
 그래서 **큐를 폴링할 때마다 — 실행이 없어도 — tKVS 에 폴링 흔적을 남긴다.**
 
@@ -38,8 +38,8 @@ CQE (Queue & Event) 관련 스크립트 및 문서
 
 ### KVS 행 형태
 
-기존 쓰기 경로(`lib/kvs.sh` `kvs_put` → API `KVSPut kType kKey kFactor kValue` →
-`pApiKVSPutbySk`)를 그대로 쓴다.
+기존 쓰기 경로(`lib/kvs.sh` `kvs_put` → API `KVSPut kType kKey kFactor kValue`)를
+그대로 쓴다.
 
 ```
 kType   = 'lssn'
@@ -70,12 +70,16 @@ kFactor = 'cqe_poll_heartbeat'
 
 **넣지 않는 것**: `sk`·`ak` 등 비밀값, 큐 본문(`ms_body`), 스크립트 내용.
 
-### 왜 `cqe_exec_log` (#6993) 와 별도 factor 인가
+### 실행 기록(`cqe_exec_log`)과 함께 읽기
 
 `cqe_exec_log` 는 **"실행이 일어났을 때"만** 쌓인다. 폴링 하트비트는 1분 주기로 계속 쌓이므로
 같은 factor 에 섞으면 KVS 조회(recent 30행) 창에서 실행 이벤트가 밀려나 보이지 않게 된다.
-분리하면 각 조회 창이 자기 목적의 행만 보여준다. 조회 경로는 둘 다 기존 KVS API(`KVSList`)
-그대로다 — `KVSList kType=lssn kKey=<lssn> kFactor=cqe_poll_heartbeat`.
+그래서 factor 를 나눈다 — 조회 경로는 둘 다 기존 KVS API(`KVSList`) 그대로다.
+
+```
+KVSList kType=lssn kKey=<lssn> kFactor=cqe_poll_heartbeat   # 폴링 하트비트
+KVSList kType=lssn kKey=<lssn> kFactor=cqe_exec_log          # 실행 이벤트 (Windows 에이전트)
+```
 
 ### 폴링 경로와 기록 시점
 
@@ -83,8 +87,8 @@ kFactor = 'cqe_poll_heartbeat'
   뜻이다.
 - 기존 코드(`lib/cqe.sh`)가 폴링 **전에** 남기는 `cqe_api_call_debug` 행은 반대다 — 그 행이
   있으면 "폴링을 시작했으나 끝내지 못했다"는 뜻이다. 두 기록은 서로 다른 질의에 답한다.
-- `cqe/giipCQE.sh` 데몬은 자체 `fetch_queue` 를 쓰고 `lib/` 를 읽지 않아, 이번 변경의
-  하트비트 대상이 아니다(별도 단위).
+- `cqe/giipCQE.sh` 데몬은 자체 `fetch_queue` 를 쓰고 `lib/` 를 읽지 않아, 하트비트 기록 대상이
+  아니다.
 
 ### 쓰기 실패 격리
 
