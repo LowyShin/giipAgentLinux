@@ -265,7 +265,13 @@ test_ssh_connection() {
 
 main() {
 	local json_file="$1"
-	
+
+	# giip #7235: 이 스크립트의 queue_get 은 진단 목적의 원격 서버 폴링이다.
+	# 에이전트 본体的 폴링과 구분되도록 하트비트에 caller 를 남긴다 — 그래야
+	# "가끔 한 번 찔러본 서버"가 살아 있는 에이전트로 오판되지 않는다.
+	CQE_POLL_CALLER="gateway_probe"
+	export CQE_POLL_CALLER
+
 	# ============================================================================
 	# Step 1: Validate LOG_DIR existence and write permission
 	# ============================================================================

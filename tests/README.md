@@ -29,6 +29,7 @@
 
 ### CQE 테스트
 - `test-cqe-queue.sh` - CQE 큐 테스트
+- `test-cqe-poll-heartbeat.sh` - CQE 폴링 하트비트 검증 (giip 7235, 단위 2). 실제 product 코드(`lib/cqe.sh` → `lib/cqe_heartbeat.sh`)를 source 하고 curl·kvs_put 등을 stub 해 오프라인으로 구동한다. 검증 항목: 폴링마다 하트비트 1건 기록(실행이 없어도), 결과 분류(work·no_work·error), 카운터(pollSeq 누적·noExecCount 는 일 없음만·idleSeq 는 연속 일 없음), 하트비트 쓰기 실패가 폴링을 막지 않음, 기록 값에 비밀값 없음, lssn=0·인자 누락 시 기록 안 함, 잔여 출력 파일 오판 방지, 깨진 상태 파일 복구, 폴링 경로(caller)별 분리
 
 ### lssn=0 자동등록 테스트
 - `test-lssn0-registration.sh` - 네트워크 없이(curl stub) lssn=0 자동등록을 검증:

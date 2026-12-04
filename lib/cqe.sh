@@ -6,18 +6,32 @@
 # Rule: Follow giipapi_rules.md - text contains parameter names only, jsondata contains actual values
 
 # ============================================================================
+# Poll Heartbeat Library (giip #7235)
+# ============================================================================
+# 큐를 폴링할 때마다 tKVS 에 폴링 흔적을 남겨 "에이전트 사망"과 "일 없음"을
+# 즉시 구분할 수 있게 한다. 파일이 없으면 조용히 계속한다 — 하트비트 라이브러리
+# 가 없어도 에이전트는 정상 동작한다.
+CQE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "${CQE_LIB_DIR}/cqe_heartbeat.sh" ]; then
+	. "${CQE_LIB_DIR}/cqe_heartbeat.sh"
+fi
+
+# ============================================================================
 # Queue Fetching Function (CQEQueueGet API wrapper)
 # ============================================================================
 
 # Function: Fetch queue from API with unified error handling
-# Usage: queue_get "lssn" "hostname" "os" "output_file"
+# Usage: _queue_get_impl "lssn" "hostname" "os" "output_file"
 # Returns: 0 on success, 1 on failure
 # Output: Extracted script saved to output_file
-# 
+#
+# 참고: 공개 진입점은 아래의 queue_get 래퍼다. 이 함수는 실제 API 호출만 담당하고
+#       폴링 결과 판정·하트비트 기록은 래퍼가 한다.
+#
 # ✅ API Rules (giipapi_rules.md):
 # - text: Parameter names only
 # - jsondata: Actual values as JSON
-queue_get() {
+_queue_get_impl() {
 	local lssn=$1
 	local hostname=$2
 	local os=$3
@@ -280,4 +294,66 @@ queue_get() {
 	return 1
 }
 
-export -f queue_get
+# ============================================================================
+# queue_get 래퍼 — 폴링 하트비트 기록 (giip #7235, 단위 2)
+# ============================================================================
+# 위의 _queue_get_impl 을 감싸서 두 가지를 한다.
+#   1) 이번 폴링 결과(work / no_work / error) 판정
+#   2) 그 결과를 tKVS 의 폴링 하트비트로 남긴다 (lib/cqe_heartbeat.sh)
+#
+# 하트비트 쓰기 실패는 폴링 결과를 바꾸지 않는다 — 하트비트는 부가 기록이며,
+# 쓰지 못했다고 해서 큐 처리가 막히면 안 된다.
+#
+# 판정 기준:
+#   exit code != 0                    → error    (폴링 실패)
+#   exit code == 0, 출력 파일에 내용  → work     (실행 대상을 받음)
+#   exit code == 0, 출력 파일이 비어있음 → no_work (폴링했으나 일 없음)
+queue_get() {
+	local lssn="${1:-}"
+	local output_file="${4:-}"
+
+	local start_ms end_ms duration_ms rc=0 result
+
+	# 하트비트 라이브러리가 없으면 측정을 건너뛴다(에이전트 동작에는 영향 없음).
+	if command -v cqe_hb_now_ms >/dev/null 2>&1; then
+		start_ms="$(cqe_hb_now_ms 2>/dev/null || echo 0)"
+	else
+		start_ms=0
+	fi
+
+	# 이전 폴링이 남긴 출력 파일을 먼저 지운다. 그래야 "이번 폴링이 스크립트를
+	# 가져왔는지"를 파일 내용만으로 판정할 수 있다 — 일 없음 경로는 파일을
+	# touch 만 하므로(빈 파일), 이전 내용이 남아 있으면 work 로 오판된다.
+	if [ -n "$output_file" ]; then
+		rm -f "$output_file" 2>/dev/null || true
+	fi
+
+	_queue_get_impl "$@" || rc=$?
+
+	if command -v cqe_hb_now_ms >/dev/null 2>&1; then
+		end_ms="$(cqe_hb_now_ms 2>/dev/null || echo 0)"
+	else
+		end_ms=0
+	fi
+	case "$start_ms" in ''|*[!0-9]*) start_ms=0 ;; esac
+	case "$end_ms" in ''|*[!0-9]*) end_ms=0 ;; esac
+	duration_ms=$(( end_ms - start_ms ))
+	[ "$duration_ms" -lt 0 ] && duration_ms=0
+
+	if [ "$rc" != "0" ]; then
+		result="error"
+	elif [ -n "$output_file" ] && [ -s "$output_file" ]; then
+		result="work"
+	else
+		result="no_work"
+	fi
+
+	# 하트비트 기록 — 실패해도 폴링 결과(rc)에는 영향이 없다
+	if command -v cqe_poll_heartbeat >/dev/null 2>&1; then
+		cqe_poll_heartbeat "$lssn" "$result" "$duration_ms" "${CQE_POLL_CALLER:-agent}" || true
+	fi
+
+	return "$rc"
+}
+
+export -f queue_get _queue_get_impl
