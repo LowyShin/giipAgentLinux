@@ -238,6 +238,13 @@ chmod 644 giipAgent.cnf
 
 자세한 설정 정보는 **[GIIP_CONFIG_FILE_LOCATION.md](../giipdb/docs/GIIP_CONFIG_FILE_LOCATION.md)** 참조
 
+## 🔗 GIIP·GAIA 관련 문서
+
+- **GAIA 소개와 시작 안내**: https://giip.littleworld.net/ko/gaia — 가입부터 첫 호출까지의 동선
+- **GAIA 에이전트 연결 문서**: https://giip.littleworld.net/gaia-setup.md — AI 에이전트가 읽고 연결하는 설정 문서
+- **GAIA 에이전트 사실 문서**: https://giip.littleworld.net/gair-agent.md
+- **신규 프로젝트 디플로이 가이드**: https://giip.littleworld.net/ko/guides/new-project-deploy
+
 ## 📞 지원
 
 - **GitHub Issues**: https://github.com/LowyShin/giipAgentLinux/issues
